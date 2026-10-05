@@ -6,7 +6,13 @@ linters:
     - bodyclose
     - errorlint
     - misspell
+  exclusions:
+    rules:
+      # test helpers close bodies via t.Cleanup, which bodyclose can't follow
+      - path: _test\.go
+        linters: [bodyclose]
 
 formatters:
   enable:
     - gofumpt
+

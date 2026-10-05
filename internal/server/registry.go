@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net"
+	"net/http"
 	"sync"
 	"time"
 )
@@ -47,6 +48,8 @@ type Tunnel struct {
 	Open func(ctx context.Context) (net.Conn, error)
 	// Close tells the client why it is being dropped and closes the session.
 	Close func(code, msg string)
+
+	rt *http.Transport // round-trips public requests over this tunnel's streams
 }
 
 type entry struct {
