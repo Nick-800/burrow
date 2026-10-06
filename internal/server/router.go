@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/Nick-800/burrow/internal/pages"
 	"github.com/Nick-800/burrow/internal/protocol"
 )
 
@@ -32,7 +33,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	sub, isApex, ok := subdomainFromHost(r.Host, s.domain)
 	switch {
 	case !ok:
-		pageNoTunnel(w, r.Host)
+		pages.NoTunnel(w, r.Host)
 	case isApex:
 		s.serveApex(w, r)
 	default:
@@ -48,7 +49,7 @@ func (s *Server) serveApex(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte("ok"))
 	default:
-		pageNoTunnel(w, r.Host)
+		pages.NoTunnel(w, r.Host)
 	}
 }
 
@@ -56,10 +57,10 @@ func (s *Server) serveTunnel(w http.ResponseWriter, r *http.Request, sub string)
 	t, state := s.reg.Lookup(sub)
 	switch state {
 	case StateNone:
-		pageNoTunnel(w, r.Host)
+		pages.NoTunnel(w, r.Host)
 		return
 	case StateGrace:
-		pageReconnecting(w)
+		pages.Reconnecting(w)
 		return
 	}
 	rp := &httputil.ReverseProxy{
@@ -72,7 +73,7 @@ func (s *Server) serveTunnel(w http.ResponseWriter, r *http.Request, sub string)
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			s.log.Debug("tunnel round trip failed", "sub", sub, "err", err)
-			pageReconnecting(w)
+			pages.Reconnecting(w)
 		},
 	}
 	rp.ServeHTTP(w, r)
