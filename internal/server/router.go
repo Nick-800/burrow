@@ -71,6 +71,7 @@ func (s *Server) serveTunnel(w http.ResponseWriter, r *http.Request, sub string)
 		},
 		Transport:     t.rt,
 		FlushInterval: -1,
+		ErrorLog:      s.errLog,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			s.log.Debug("tunnel round trip failed", "sub", sub, "err", err)
 			pages.Reconnecting(w)

@@ -1,6 +1,7 @@
 package client
 
 import (
+	"log"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -12,7 +13,7 @@ var forwardedHeaders = []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwar
 
 // newLocalProxy forwards tunnel requests to target ("host:port"). hostHeader
 // "rewrite" sends Host: target; anything else keeps the public host.
-func newLocalProxy(target, hostHeader string) http.Handler {
+func newLocalProxy(target, hostHeader string, errLog *log.Logger) http.Handler {
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(&url.URL{Scheme: "http", Host: target})
@@ -28,6 +29,7 @@ func newLocalProxy(target, hostHeader string) http.Handler {
 			}
 		},
 		FlushInterval: -1,
+		ErrorLog:      errLog,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 			pages.LocalDown(w, target)
 		},

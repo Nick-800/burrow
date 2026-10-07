@@ -4,6 +4,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -51,6 +52,7 @@ type Server struct {
 	public *url.URL
 	reg    *Registry
 	log    *slog.Logger
+	errLog *log.Logger
 
 	mu       sync.Mutex
 	closed   bool
@@ -81,6 +83,7 @@ func New(cfg Config) (*Server, error) {
 		public:   pub,
 		reg:      NewRegistry(time.Now, cfg.Grace, cfg.MaxTunnelsPerToken),
 		log:      cfg.Logger,
+		errLog:   slog.NewLogLogger(cfg.Logger.Handler(), slog.LevelDebug),
 		sessions: map[*yamux.Session]struct{}{},
 		stop:     make(chan struct{}),
 	}

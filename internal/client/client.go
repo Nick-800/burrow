@@ -89,7 +89,7 @@ func New(opts Options) *Client {
 	if opts.pingInterval == 0 {
 		opts.pingInterval = 15 * time.Second
 	}
-	h := newLocalProxy(opts.Target, opts.HostHeader)
+	h := newLocalProxy(opts.Target, opts.HostHeader, slog.NewLogLogger(opts.Logger.Handler(), slog.LevelDebug))
 	if opts.Handler != nil {
 		h = opts.Handler(h)
 	}
