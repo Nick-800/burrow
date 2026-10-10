@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Nick-800/burrow/internal/client"
+	"github.com/Nick-800/burrow/internal/inspect"
 	"github.com/Nick-800/burrow/internal/server"
 )
 
@@ -47,20 +48,26 @@ func startStack(t *testing.T) *stack {
 // tunnel starts a client for sub pointing at backend and returns its public URL.
 func (s *stack) tunnel(t *testing.T, sub string, backend http.Handler) string {
 	t.Helper()
+	return s.tunnelWith(t, sub, backend, nil)
+}
+
+// tunnelWith is tunnel with a handler wrapper (e.g. inspect.Capture) on the client.
+func (s *stack) tunnelWith(t *testing.T, sub string, backend http.Handler, wrap func(http.Handler) http.Handler) string {
+	t.Helper()
 	target := "127.0.0.1:1"
 	if backend != nil {
 		app := httptest.NewServer(backend)
 		t.Cleanup(app.Close)
 		target = strings.TrimPrefix(app.URL, "http://")
 	}
-	return s.tunnelTo(t, sub, target)
+	return s.tunnelTo(t, sub, target, wrap)
 }
 
-func (s *stack) tunnelTo(t *testing.T, sub, target string) string {
+func (s *stack) tunnelTo(t *testing.T, sub, target string, wrap func(http.Handler) http.Handler) string {
 	t.Helper()
 	online := make(chan string, 4)
 	c := client.New(client.Options{
-		Server: s.base, ConnectTo: s.addr, Token: "good", Subdomain: sub, Target: target,
+		Server: s.base, ConnectTo: s.addr, Token: "good", Subdomain: sub, Target: target, Handler: wrap,
 		OnEvent: func(e client.Event) {
 			if e.Kind == client.Online {
 				select {
@@ -204,5 +211,45 @@ func TestE2E_XForwardedFor(t *testing.T) {
 	host := strings.TrimPrefix(u, "http://")
 	if got, want := readAll(t, s.do(t, req).Body), "127.0.0.1|"+host+"|http"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestE2E_CaptureKeepsStreamingAndBodies(t *testing.T) {
+	s := startStack(t)
+	store := inspect.NewStore(10)
+	release := make(chan struct{})
+	defer close(release)
+	payload := bytes.Repeat([]byte("x"), 3<<20)
+	u := s.tunnelWith(t, "cap", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/big" {
+			_, _ = w.Write(payload)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = io.WriteString(w, "{}\n")
+		w.(http.Flusher).Flush()
+		<-release
+	}), inspect.Capture(store, inspect.DefaultBodyCap))
+
+	req, _ := http.NewRequest(http.MethodGet, u+"/big", nil)
+	if got := readAll(t, s.do(t, req).Body); len(got) != len(payload) {
+		t.Fatalf("big body through capture: %d bytes, want %d", len(got), len(payload))
+	}
+
+	req, _ = http.NewRequest(http.MethodGet, u+"/stream", nil)
+	resp := s.do(t, req)
+	got := make(chan string, 1)
+	go func() {
+		b := make([]byte, 8)
+		n, _ := resp.Body.Read(b)
+		got <- string(b[:n])
+	}()
+	select {
+	case g := <-got:
+		if g != "{}\n" {
+			t.Fatalf("first chunk = %q", g)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("capture buffered a streaming response")
 	}
 }

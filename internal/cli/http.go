@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Nick-800/burrow/internal/client"
+	"github.com/Nick-800/burrow/internal/inspect"
 )
 
 type httpFlags struct {
@@ -81,10 +82,13 @@ func runHTTP(ctx context.Context, stderr io.Writer, port string, f httpFlags) er
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	store := inspect.NewStore(inspect.DefaultCapacity)
 	c := client.New(client.Options{
 		Server: f.server, ConnectTo: f.connectTo, Token: f.token, Subdomain: f.subdomain,
 		Target: target, HostHeader: f.hostHeader,
-		Handler: accessLog(stderr),
+		Handler: func(next http.Handler) http.Handler {
+			return accessLog(stderr)(inspect.Capture(store, inspect.DefaultBodyCap)(next))
+		},
 		OnEvent: func(e client.Event) {
 			if e.Kind == client.Online && e.RTT == 0 {
 				_, _ = fmt.Fprintf(stderr, "burrow: %s → http://%s\n", e.URL, target)
