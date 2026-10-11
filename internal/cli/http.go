@@ -17,6 +17,7 @@ import (
 
 	"github.com/Nick-800/burrow/internal/client"
 	"github.com/Nick-800/burrow/internal/inspect"
+	"github.com/Nick-800/burrow/internal/tui"
 )
 
 type httpFlags struct {
@@ -83,19 +84,49 @@ func runHTTP(ctx context.Context, stderr io.Writer, port string, f httpFlags) er
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	store := inspect.NewStore(inspect.DefaultCapacity)
-	c := client.New(client.Options{
+	capture := inspect.Capture(store, inspect.DefaultBodyCap)
+	opts := client.Options{
 		Server: f.server, ConnectTo: f.connectTo, Token: f.token, Subdomain: f.subdomain,
 		Target: target, HostHeader: f.hostHeader,
-		Handler: func(next http.Handler) http.Handler {
-			return accessLog(stderr)(inspect.Capture(store, inspect.DefaultBodyCap)(next))
-		},
-		OnEvent: func(e client.Event) {
+	}
+
+	if f.noTUI || !isTerminal(os.Stdout) {
+		opts.Handler = func(next http.Handler) http.Handler { return accessLog(stderr)(capture(next)) }
+		opts.OnEvent = func(e client.Event) {
 			if e.Kind == client.Online && e.RTT == 0 {
 				_, _ = fmt.Fprintf(stderr, "burrow: %s → http://%s\n", e.URL, target)
 			}
-		},
-	})
-	return c.Run(ctx)
+		}
+		return client.New(opts).Run(ctx)
+	}
+
+	events := make(chan client.Event, 64)
+	send := func(e client.Event) {
+		select {
+		case events <- e:
+		default:
+		}
+	}
+	opts.Handler = capture
+	opts.OnEvent = send
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := client.New(opts).Run(ctx); err != nil {
+			send(client.Event{Kind: client.Offline, Err: err})
+		}
+	}()
+	err = tui.Run(ctx, store, tui.Info{Target: target}, events, tui.Actions{})
+	cancel()
+	<-done
+	return err
+}
+
+func isTerminal(f *os.File) bool {
+	st, err := f.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }
 
 // accessLog prints "15:04:05 GET /path 200 12ms" per request.

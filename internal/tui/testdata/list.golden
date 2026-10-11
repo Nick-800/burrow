@@ -1,0 +1,20 @@
+ burrow  https://myapp.burrow.example.com → localhost:8000                           ● online  18ms
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  TIME      METHOD  PATH                                                      STATUS     DUR   SIZE
+▸ 14:02:13  GET     /slow                                                          …               
+↻ 14:02:11  POST    /webhooks/stripe  (replay #2)                                200    40ms   100B
+  14:02:09  GET     /api/users?page=2                                            200    12ms   1.2K
+  14:01:58  POST    /webhooks/stripe                                             500    12ms   1.2K
+  14:01:40  GET     /                                                            200    12ms   1.2K
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ enter details  r replay  e edit & resend  c copy curl  / filter  p pause  q quit
