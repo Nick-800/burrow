@@ -86,7 +86,14 @@ func (m Model) listView() string {
 	for len(lines) < n+3 {
 		lines = append(lines, "")
 	}
-	lines = append(lines, m.rule(), m.helpLine(listHelp))
+	bottom := m.helpLine(listHelp)
+	switch {
+	case m.mode == modeFilter:
+		bottom = " " + m.filterIn.View()
+	case m.filterRaw != "":
+		bottom = " " + styleWarn.Render("filter: "+m.filterRaw) + styleDim.Render("  (/ to edit, esc in filter to clear)")
+	}
+	lines = append(lines, m.rule(), bottom)
 	return strings.Join(lines, "\n")
 }
 

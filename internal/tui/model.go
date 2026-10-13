@@ -4,6 +4,7 @@ package tui
 import (
 	"time"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/Nick-800/burrow/internal/client"
@@ -38,11 +39,28 @@ type Model struct {
 	rtt       time.Duration // last RTT; kept separately because Reconnecting events carry none
 	flash     string
 	actions   Actions
+
+	mode      mode
+	detail    detailState
+	filter    filter
+	filterIn  textinput.Model
+	filterRaw string
 }
+
+type mode int
+
+const (
+	modeList mode = iota
+	modeDetail
+	modeFilter
+)
 
 // New builds a model over store.
 func New(store *inspect.Store, info Info) Model {
-	return Model{store: store, info: info, width: 80, height: 24}
+	ti := textinput.New()
+	ti.Prompt = "/"
+	ti.Placeholder = "method, status (404, 5xx) or text"
+	return Model{store: store, info: info, width: 80, height: 24, filterIn: ti}
 }
 
 // Init implements tea.Model.
@@ -56,11 +74,27 @@ func (m Model) SelectedID() int {
 	return 0
 }
 
-func (m Model) visible() []inspect.Exchange { return m.rows }
+func (m Model) visible() []inspect.Exchange {
+	if len(m.filter.tokens) == 0 {
+		return m.rows
+	}
+	out := make([]inspect.Exchange, 0, len(m.rows))
+	for _, ex := range m.rows {
+		if m.filter.match(ex) {
+			out = append(out, ex)
+		}
+	}
+	return out
+}
 
 // refresh reloads rows from the store, keeping the selection on the same
 // exchange unless the cursor was at the top (then it follows the newest).
 func (m *Model) refresh() {
+	if m.mode == modeDetail {
+		if ex, ok := m.store.Get(m.detail.id); ok {
+			m.detail.ex = ex
+		}
+	}
 	sel, follow := m.SelectedID(), m.cursor == 0
 	m.rows = m.store.List()
 	m.cursor = 0
@@ -118,9 +152,29 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "q", "ctrl+c":
+	if msg.String() == "ctrl+c" {
 		return m, tea.Quit
+	}
+	switch m.mode {
+	case modeFilter:
+		return m.filterKey(msg)
+	case modeDetail:
+		return m.detailKey(msg)
+	}
+	switch msg.String() {
+	case "q":
+		return m, tea.Quit
+	case "enter":
+		if id := m.SelectedID(); id != 0 {
+			if ex, ok := m.store.Get(id); ok {
+				m.mode, m.detail = modeDetail, detailState{id: id, ex: ex}
+			}
+		}
+	case "/":
+		m.mode = modeFilter
+		m.filterIn.SetValue(m.filterRaw)
+		m.filterIn.CursorEnd()
+		return m, m.filterIn.Focus()
 	case "j", "down":
 		m.move(1)
 	case "k", "up":
@@ -139,9 +193,59 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) filterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "enter":
+		m.mode = modeList
+		m.filterIn.Blur()
+		return m, nil
+	case "esc":
+		m.mode, m.filterRaw, m.filter = modeList, "", filter{}
+		m.filterIn.Blur()
+		m.filterIn.Reset()
+		m.cursor = 0
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.filterIn, cmd = m.filterIn.Update(msg)
+	m.filterRaw = m.filterIn.Value()
+	m.filter = parseFilter(m.filterRaw)
+	m.cursor = 0
+	return m, cmd
+}
+
+func (m Model) detailKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q":
+		return m, tea.Quit
+	case "esc", "backspace":
+		m.mode = modeList
+	case "tab", "shift+tab", "left", "right", "h", "l":
+		m.detail.tab = 1 - m.detail.tab
+		m.detail.scroll = 0
+	case "j", "down":
+		m.detail.scroll = min(m.detail.scroll+1, m.maxScroll())
+	case "k", "up":
+		m.detail.scroll = max(m.detail.scroll-1, 0)
+	case "pgdown", "space", "f":
+		m.detail.scroll = min(m.detail.scroll+m.detailHeight(), m.maxScroll())
+	case "pgup", "b":
+		m.detail.scroll = max(m.detail.scroll-m.detailHeight(), 0)
+	case "g", "home":
+		m.detail.scroll = 0
+	case "G", "end":
+		m.detail.scroll = m.maxScroll()
+	}
+	return m, nil
+}
+
 // View implements tea.Model.
 func (m Model) View() tea.View {
-	v := tea.NewView(m.listView())
+	content := m.listView()
+	if m.mode == modeDetail {
+		content = m.detailView()
+	}
+	v := tea.NewView(content)
 	v.AltScreen = true
 	v.WindowTitle = "burrow · " + m.info.PublicURL
 	return v
