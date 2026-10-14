@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
 	"syscall"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -28,6 +26,7 @@ type httpFlags struct {
 	connectTo  string
 	token      string
 	noTUI      bool
+	json       bool
 }
 
 func newHTTPCmd() *cobra.Command {
@@ -48,6 +47,7 @@ func newHTTPCmd() *cobra.Command {
 	fl.StringVar(&f.connectTo, "connect-to", "", "dial this host:port instead of the server URL's host")
 	fl.StringVar(&f.token, "token", "", "client token (env BURROW_TOKEN)")
 	fl.BoolVar(&f.noTUI, "no-tui", false, "print one line per request instead of the inspector")
+	fl.BoolVar(&f.json, "json", false, "print one JSON object per request (implies --no-tui)")
 	return cmd
 }
 
@@ -90,13 +90,14 @@ func runHTTP(ctx context.Context, stderr io.Writer, port string, f httpFlags) er
 		Target: target, HostHeader: f.hostHeader,
 	}
 
-	if f.noTUI || !isTerminal(os.Stdout) {
-		opts.Handler = func(next http.Handler) http.Handler { return accessLog(stderr)(capture(next)) }
+	opts.Handler = capture
+	if f.noTUI || f.json || !isTerminal(os.Stdout) {
 		opts.OnEvent = func(e client.Event) {
 			if e.Kind == client.Online && e.RTT == 0 {
 				_, _ = fmt.Fprintf(stderr, "burrow: %s → http://%s\n", e.URL, target)
 			}
 		}
+		go inspect.NewPrinter(os.Stdout, f.json).Run(ctx, store)
 		return client.New(opts).Run(ctx)
 	}
 
@@ -107,7 +108,6 @@ func runHTTP(ctx context.Context, stderr io.Writer, port string, f httpFlags) er
 		default:
 		}
 	}
-	opts.Handler = capture
 	opts.OnEvent = send
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -128,32 +128,3 @@ func isTerminal(f *os.File) bool {
 	st, err := f.Stat()
 	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }
-
-// accessLog prints "15:04:05 GET /path 200 12ms" per request.
-func accessLog(w io.Writer) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-			start := time.Now()
-			sr := &statusRecorder{ResponseWriter: rw, status: http.StatusOK}
-			next.ServeHTTP(sr, r)
-			_, _ = fmt.Fprintf(w, "%s %s %s %d %s\n", start.Format("15:04:05"), r.Method, r.URL.RequestURI(),
-				sr.status, time.Since(start).Round(time.Millisecond))
-		})
-	}
-}
-
-type statusRecorder struct {
-	http.ResponseWriter
-	status int
-	wrote  bool
-}
-
-func (s *statusRecorder) WriteHeader(code int) {
-	if !s.wrote {
-		s.status, s.wrote = code, true
-	}
-	s.ResponseWriter.WriteHeader(code)
-}
-
-// Unwrap lets http.ResponseController reach Flush and Hijack.
-func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
