@@ -111,14 +111,25 @@ func runHTTP(ctx context.Context, stderr io.Writer, port string, f httpFlags) er
 	opts.OnEvent = send
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	c := client.New(opts)
+	replayer := &inspect.Replayer{Handler: c.Handler()}
+	actions := tui.Actions{
+		Replay: func(id int) (int, error) {
+			ex, ok := store.Get(id)
+			if !ok {
+				return 0, fmt.Errorf("request #%d is no longer in the inspector", id)
+			}
+			return replayer.Replay(ctx, ex)
+		},
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if err := client.New(opts).Run(ctx); err != nil {
+		if err := c.Run(ctx); err != nil {
 			send(client.Event{Kind: client.Offline, Err: err})
 		}
 	}()
-	err = tui.Run(ctx, store, tui.Info{Target: target}, events, tui.Actions{})
+	err = tui.Run(ctx, store, tui.Info{Target: target}, events, actions)
 	cancel()
 	<-done
 	return err

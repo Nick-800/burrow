@@ -141,3 +141,15 @@ func TestLocalProxyDown502(t *testing.T) {
 		t.Fatalf("body = %q", body)
 	}
 }
+
+func TestHandlerIsTheLocalChain(t *testing.T) {
+	wrapped := false
+	c := New(Options{Target: "127.0.0.1:1", Handler: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { wrapped = true; next.ServeHTTP(w, r) })
+	}})
+	rec := httptest.NewRecorder()
+	c.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !wrapped || rec.Code != http.StatusBadGateway || rec.Header().Get("X-Burrow-Error") != "local_down" {
+		t.Fatalf("wrapped=%v code=%d err=%q", wrapped, rec.Code, rec.Header().Get("X-Burrow-Error"))
+	}
+}

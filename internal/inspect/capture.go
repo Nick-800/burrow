@@ -15,7 +15,13 @@ func Capture(store *Store, bodyCap int) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
+			replayOf := 0
+			info, _ := r.Context().Value(replayKey{}).(*replayInfo)
+			if info != nil {
+				replayOf = info.of
+			}
 			id := store.Begin(&Exchange{
+				ReplayOf:  replayOf,
 				Start:     start,
 				Method:    r.Method,
 				URL:       r.URL.RequestURI(),
@@ -23,6 +29,9 @@ func Capture(store *Store, bodyCap int) func(http.Handler) http.Handler {
 				Proto:     r.Proto,
 				ReqHeader: r.Header.Clone(),
 			})
+			if info != nil {
+				info.newID = id
+			}
 			reqTee := &teeBody{cap: bodyCap}
 			if r.Body != nil && r.Body != http.NoBody {
 				reqTee.rc = r.Body

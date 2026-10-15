@@ -13,7 +13,7 @@ import (
 
 // Actions are the side effects the inspector can trigger.
 type Actions struct {
-	Replay func(id int) error
+	Replay func(id int) (newID int, err error)
 	Resend func(raw []byte) error
 }
 

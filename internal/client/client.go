@@ -96,6 +96,10 @@ func New(opts Options) *Client {
 	return &Client{opts: opts, handler: h}
 }
 
+// Handler is the chain tunnel requests go through (Options.Handler around
+// the local proxy). Replays use it to reach the local app directly.
+func (c *Client) Handler() http.Handler { return c.handler }
+
 // URL is the public URL, once the server has assigned one.
 func (c *Client) URL() string {
 	c.mu.Lock()

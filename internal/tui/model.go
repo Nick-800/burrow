@@ -38,6 +38,7 @@ type Model struct {
 	connected bool          // any client event seen yet
 	rtt       time.Duration // last RTT; kept separately because Reconnecting events carry none
 	flash     string
+	flashSeq  int
 	actions   Actions
 
 	mode      mode
@@ -139,14 +140,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.Err != nil {
 			m.flash = styleBad.Render("✕ " + msg.Err.Error())
-		} else if msg.Kind == client.Online {
-			m.flash = ""
 		}
 		if msg.Kind == client.Online && msg.RTT > 0 {
 			m.rtt = msg.RTT
 		}
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
+	case clearFlashMsg:
+		if msg.seq == m.flashSeq {
+			m.flash = ""
+		}
+	case actionDoneMsg:
+		return m.setFlash(msg.text)
 	}
 	return m, nil
 }
@@ -170,6 +175,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.mode, m.detail = modeDetail, detailState{id: id, ex: ex}
 			}
 		}
+	case "r":
+		return m.replay(m.SelectedID())
 	case "/":
 		m.mode = modeFilter
 		m.filterIn.SetValue(m.filterRaw)
@@ -220,6 +227,8 @@ func (m Model) detailKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "esc", "backspace":
 		m.mode = modeList
+	case "r":
+		return m.replay(m.detail.id)
 	case "tab", "shift+tab", "left", "right", "h", "l":
 		m.detail.tab = 1 - m.detail.tab
 		m.detail.scroll = 0
