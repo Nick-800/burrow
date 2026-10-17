@@ -121,6 +121,13 @@ func runHTTP(ctx context.Context, stderr io.Writer, port string, f httpFlags) er
 			}
 			return replayer.Replay(ctx, ex)
 		},
+		Resend: func(raw []byte, replayOf int) (int, error) {
+			req, err := inspect.ParseRaw(raw)
+			if err != nil {
+				return 0, err
+			}
+			return replayer.Send(ctx, req, replayOf)
+		},
 	}
 	done := make(chan struct{})
 	go func() {

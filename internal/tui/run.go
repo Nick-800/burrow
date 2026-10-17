@@ -14,7 +14,9 @@ import (
 // Actions are the side effects the inspector can trigger.
 type Actions struct {
 	Replay func(id int) (newID int, err error)
-	Resend func(raw []byte) error
+	// Resend parses an edited raw request and sends it, recorded as a
+	// replay of replayOf. Parse failures are *inspect.ParseError.
+	Resend func(raw []byte, replayOf int) (newID int, err error)
 }
 
 const refreshEvery = 500 * time.Millisecond

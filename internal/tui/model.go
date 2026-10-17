@@ -40,6 +40,7 @@ type Model struct {
 	flash     string
 	flashSeq  int
 	actions   Actions
+	edit      editState
 
 	mode      mode
 	detail    detailState
@@ -152,6 +153,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case actionDoneMsg:
 		return m.setFlash(msg.text)
+	case editorDoneMsg:
+		return m.finishEdit(msg)
+	case editSentMsg:
+		return m.editSent(msg)
 	}
 	return m, nil
 }
@@ -177,6 +182,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "r":
 		return m.replay(m.SelectedID())
+	case "e":
+		return m.startEdit(m.SelectedID())
 	case "/":
 		m.mode = modeFilter
 		m.filterIn.SetValue(m.filterRaw)
@@ -229,6 +236,8 @@ func (m Model) detailKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.mode = modeList
 	case "r":
 		return m.replay(m.detail.id)
+	case "e":
+		return m.startEdit(m.detail.id)
 	case "tab", "shift+tab", "left", "right", "h", "l":
 		m.detail.tab = 1 - m.detail.tab
 		m.detail.scroll = 0
