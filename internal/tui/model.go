@@ -2,10 +2,13 @@
 package tui
 
 import (
+	"strconv"
 	"time"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/atotto/clipboard"
 
 	"github.com/Nick-800/burrow/internal/client"
 	"github.com/Nick-800/burrow/internal/inspect"
@@ -41,6 +44,8 @@ type Model struct {
 	flashSeq  int
 	actions   Actions
 	edit      editState
+	popup     popupState
+	copy      func(string) error
 
 	mode      mode
 	detail    detailState
@@ -55,14 +60,17 @@ const (
 	modeList mode = iota
 	modeDetail
 	modeFilter
+	modePopup
 )
+
+func itoa(n int) string { return strconv.Itoa(n) }
 
 // New builds a model over store.
 func New(store *inspect.Store, info Info) Model {
 	ti := textinput.New()
 	ti.Prompt = "/"
 	ti.Placeholder = "method, status (404, 5xx) or text"
-	return Model{store: store, info: info, width: 80, height: 24, filterIn: ti}
+	return Model{store: store, info: info, width: 80, height: 24, filterIn: ti, copy: clipboard.WriteAll}
 }
 
 // Init implements tea.Model.
@@ -166,6 +174,11 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	}
 	switch m.mode {
+	case modePopup:
+		if s := msg.String(); s == "esc" || s == "q" || s == "enter" {
+			m.mode = m.popup.from
+		}
+		return m, nil
 	case modeFilter:
 		return m.filterKey(msg)
 	case modeDetail:
@@ -184,6 +197,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.replay(m.SelectedID())
 	case "e":
 		return m.startEdit(m.SelectedID())
+	case "c":
+		return m.copyCurl(m.SelectedID())
 	case "/":
 		m.mode = modeFilter
 		m.filterIn.SetValue(m.filterRaw)
@@ -238,6 +253,8 @@ func (m Model) detailKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.replay(m.detail.id)
 	case "e":
 		return m.startEdit(m.detail.id)
+	case "c":
+		return m.copyCurl(m.detail.id)
 	case "tab", "shift+tab", "left", "right", "h", "l":
 		m.detail.tab = 1 - m.detail.tab
 		m.detail.scroll = 0
@@ -260,8 +277,11 @@ func (m Model) detailKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // View implements tea.Model.
 func (m Model) View() tea.View {
 	content := m.listView()
-	if m.mode == modeDetail {
+	switch m.mode {
+	case modeDetail:
 		content = m.detailView()
+	case modePopup:
+		content = m.popupView()
 	}
 	v := tea.NewView(content)
 	v.AltScreen = true
