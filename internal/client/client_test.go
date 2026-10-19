@@ -153,3 +153,21 @@ func TestHandlerIsTheLocalChain(t *testing.T) {
 		t.Fatalf("wrapped=%v code=%d err=%q", wrapped, rec.Code, rec.Header().Get("X-Burrow-Error"))
 	}
 }
+
+func TestProbeChecksTokenWithoutClaiming(t *testing.T) {
+	addr, base := stack(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := Probe(ctx, Options{Server: base, ConnectTo: addr, Token: "good", Subdomain: "myapp"}); err != nil {
+		t.Fatalf("probe with good token: %v", err)
+	}
+	var re *RemoteError
+	if err := Probe(ctx, Options{Server: base, ConnectTo: addr, Token: "nope"}); !errors.As(err, &re) || re.Code != "bad_token" {
+		t.Fatalf("probe with bad token: %v", err)
+	}
+	// the probe must not have reserved anything
+	c, _ := runClient(t, Options{Server: base, ConnectTo: addr, Token: "good", Subdomain: "myapp", Target: "127.0.0.1:1"})
+	if !strings.Contains(c.URL(), "myapp.") {
+		t.Fatalf("URL = %q", c.URL())
+	}
+}

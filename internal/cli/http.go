@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Nick-800/burrow/internal/client"
+	"github.com/Nick-800/burrow/internal/config"
 	"github.com/Nick-800/burrow/internal/inspect"
 	"github.com/Nick-800/burrow/internal/tui"
 )
@@ -68,14 +69,16 @@ func runHTTP(ctx context.Context, stderr io.Writer, port string, f httpFlags) er
 	if err != nil {
 		return err
 	}
-	if f.server == "" {
-		f.server = os.Getenv("BURROW_SERVER")
+	var file config.Client
+	if path, err := config.DefaultClientPath(); err == nil {
+		if file, err = config.LoadClient(path); err != nil {
+			return err
+		}
 	}
-	if f.token == "" {
-		f.token = os.Getenv("BURROW_TOKEN")
-	}
+	cc := resolveClient(f.server, f.token, os.Getenv, file)
+	f.server, f.token = cc.Server, cc.Token
 	if f.server == "" || f.token == "" {
-		return errors.New("--server and --token are required (or set BURROW_SERVER and BURROW_TOKEN)")
+		return errors.New("no server or token: run `burrow login --server URL --token TOKEN` (or pass --server/--token, or set BURROW_SERVER/BURROW_TOKEN)")
 	}
 	if f.hostHeader != "preserve" && f.hostHeader != "rewrite" {
 		return fmt.Errorf("--host-header must be preserve or rewrite, not %q", f.hostHeader)
@@ -140,6 +143,14 @@ func runHTTP(ctx context.Context, stderr io.Writer, port string, f httpFlags) er
 	cancel()
 	<-done
 	return err
+}
+
+// resolveClient applies precedence: flag, then environment, then config file.
+func resolveClient(flagServer, flagToken string, getenv func(string) string, file config.Client) config.Client {
+	return config.Client{
+		Server: config.FirstNonEmpty(flagServer, getenv("BURROW_SERVER"), file.Server),
+		Token:  config.FirstNonEmpty(flagToken, getenv("BURROW_TOKEN"), file.Token),
+	}
 }
 
 func isTerminal(f *os.File) bool {

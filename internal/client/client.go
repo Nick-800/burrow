@@ -123,17 +123,19 @@ func (c *Client) Run(ctx context.Context) error {
 	return err
 }
 
-func (c *Client) runSession(ctx context.Context) error {
-	server, err := url.Parse(c.opts.Server)
+// handshake dials the server, opens yamux and the control stream, and
+// exchanges hello/welcome. On success the caller owns sess.
+func handshake(ctx context.Context, opts Options, hello protocol.Msg) (*yamux.Session, *protocol.Conn, protocol.Msg, error) {
+	server, err := url.Parse(opts.Server)
 	if err != nil || (server.Scheme != "http" && server.Scheme != "https") {
-		return fmt.Errorf("bad server URL %q", c.opts.Server)
+		return nil, nil, protocol.Msg{}, fmt.Errorf("bad server URL %q", opts.Server)
 	}
-	conn, err := dial(ctx, server, c.opts.ConnectTo)
+	conn, err := dial(ctx, server, opts.ConnectTo)
 	if err != nil {
-		return err
+		return nil, nil, protocol.Msg{}, err
 	}
-	if c.opts.dialHook != nil {
-		conn = c.opts.dialHook(conn)
+	if opts.dialHook != nil {
+		conn = opts.dialHook(conn)
 	}
 	cfg := yamux.DefaultConfig()
 	cfg.EnableKeepAlive = true
@@ -143,36 +145,54 @@ func (c *Client) runSession(ctx context.Context) error {
 	sess, err := yamux.Client(conn, cfg)
 	if err != nil {
 		_ = conn.Close()
-		return err
+		return nil, nil, protocol.Msg{}, err
 	}
-	defer func() { _ = sess.Close() }()
-
+	fail := func(err error) (*yamux.Session, *protocol.Conn, protocol.Msg, error) {
+		_ = sess.Close()
+		return nil, nil, protocol.Msg{}, err
+	}
 	stream, err := sess.Open()
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	pc := protocol.NewConn(stream)
-	c.mu.Lock()
-	resume := c.session
-	c.mu.Unlock()
-	if err := pc.Send(protocol.Msg{
-		Type: protocol.TypeHello, Version: protocol.Version, Token: c.opts.Token,
-		Subdomain: c.opts.Subdomain, Resume: resume,
-	}); err != nil {
-		return err
+	hello.Type, hello.Version, hello.Token = protocol.TypeHello, protocol.Version, opts.Token
+	if err := pc.Send(hello); err != nil {
+		return fail(err)
 	}
 	_ = stream.SetReadDeadline(time.Now().Add(handshakeTimeout))
 	reply, err := pc.Recv()
 	_ = stream.SetReadDeadline(time.Time{})
+	switch {
+	case err != nil:
+		return fail(fmt.Errorf("handshake: %w", err))
+	case reply.Type == protocol.TypeError:
+		return fail(&RemoteError{Code: reply.Code, Message: reply.Message})
+	case reply.Type != protocol.TypeWelcome:
+		return fail(fmt.Errorf("handshake: unexpected %q message", reply.Type))
+	}
+	return sess, pc, reply, nil
+}
+
+// Probe checks that the server is reachable and accepts the token, without
+// opening a tunnel.
+func Probe(ctx context.Context, opts Options) error {
+	sess, _, _, err := handshake(ctx, opts, protocol.Msg{Probe: true})
 	if err != nil {
-		return fmt.Errorf("handshake: %w", err)
+		return err
 	}
-	if reply.Type == protocol.TypeError {
-		return &RemoteError{Code: reply.Code, Message: reply.Message}
+	return sess.Close()
+}
+
+func (c *Client) runSession(ctx context.Context) error {
+	c.mu.Lock()
+	resume := c.session
+	c.mu.Unlock()
+	sess, pc, reply, err := handshake(ctx, c.opts, protocol.Msg{Subdomain: c.opts.Subdomain, Resume: resume})
+	if err != nil {
+		return err
 	}
-	if reply.Type != protocol.TypeWelcome {
-		return fmt.Errorf("handshake: unexpected %q message", reply.Type)
-	}
+	defer func() { _ = sess.Close() }()
 	c.mu.Lock()
 	c.url, c.session = reply.URL, reply.Session
 	c.mu.Unlock()

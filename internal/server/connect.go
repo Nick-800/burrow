@@ -91,6 +91,12 @@ type control struct {
 // reject sends an error, lets it reach the client, then closes the session.
 func (c *control) reject(code, msg string) {
 	_ = c.pc.Send(protocol.Msg{Type: protocol.TypeError, Code: code, Message: msg})
+	c.closeGently()
+}
+
+// closeGently closes the control stream, gives queued frames a moment to
+// reach the client, then closes the session.
+func (c *control) closeGently() {
 	_ = c.stream.Close()
 	select {
 	case <-c.sess.CloseChan():
@@ -124,6 +130,12 @@ func (s *Server) runSession(sess *yamux.Session, remote string) {
 	if !s.validToken(hello.Token) {
 		log.Info("rejected client", "reason", "bad token")
 		c.reject(protocol.CodeBadToken, "token not accepted")
+		return
+	}
+
+	if hello.Probe {
+		_ = c.pc.Send(protocol.Msg{Type: protocol.TypeWelcome})
+		c.closeGently()
 		return
 	}
 

@@ -47,4 +47,7 @@ type Msg struct {
 	Session   string `json:"session,omitempty"`
 	Code      string `json:"code,omitempty"`
 	Message   string `json:"message,omitempty"`
+	// Probe asks the server to check the hello (version, token) and answer
+	// without claiming a subdomain; used by `burrow login`.
+	Probe bool `json:"probe,omitempty"`
 }
