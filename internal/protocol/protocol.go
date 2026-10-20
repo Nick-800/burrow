@@ -33,6 +33,8 @@ const (
 	CodeLimit       = "limit"
 	CodeReplaced    = "replaced"
 	CodeRateLimited = "rate_limited"
+	// CodeShuttingDown tells clients the server is restarting; reconnect.
+	CodeShuttingDown = "shutting_down"
 )
 
 // Msg is the single envelope for every control message; unused fields are

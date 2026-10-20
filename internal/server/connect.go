@@ -166,7 +166,7 @@ func (s *Server) runSession(sess *yamux.Session, remote string) {
 		replaced.Close(protocol.CodeReplaced, "another client with your token took this address")
 	}
 	url := s.tunnelURL(t.Subdomain)
-	if err := c.pc.Send(protocol.Msg{Type: protocol.TypeWelcome, URL: url, Session: t.ID}); err != nil {
+	if err := c.pc.Send(protocol.Msg{Type: protocol.TypeWelcome, URL: url, Session: t.ID, Subdomain: t.Subdomain}); err != nil {
 		s.reg.Release(t)
 		_ = sess.Close()
 		return

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -20,12 +21,15 @@ import (
 
 // Options configures a Client.
 type Options struct {
-	Server     string // base URL, e.g. https://burrow.example.com
-	ConnectTo  string // optional host:port to dial instead of Server's host
-	Token      string
-	Subdomain  string // empty asks the server for a random name
-	Target     string // local "host:port"
-	HostHeader string // "preserve" (default) or "rewrite"
+	Server    string // base URL, e.g. https://burrow.example.com
+	ConnectTo string // optional host:port to dial instead of Server's host
+	Token     string
+	Subdomain string // empty asks the server for a random name
+	// PreferSubdomain treats Subdomain as a wish: if another token holds it
+	// (or it's invalid), take a random name instead of failing.
+	PreferSubdomain bool
+	Target          string // local "host:port"
+	HostHeader      string // "preserve" (default) or "rewrite"
 	// Handler wraps the local proxy, e.g. with request capture.
 	Handler func(next http.Handler) http.Handler
 	OnEvent func(Event)
@@ -76,6 +80,7 @@ type Client struct {
 	mu      sync.Mutex
 	url     string
 	session string
+	sub     string // subdomain the server assigned; reused on reconnect
 }
 
 // New returns a Client; call Run to connect.
@@ -100,6 +105,13 @@ func New(opts Options) *Client {
 // the local proxy). Replays use it to reach the local app directly.
 func (c *Client) Handler() http.Handler { return c.handler }
 
+// Subdomain is the name the server assigned, once online.
+func (c *Client) Subdomain() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sub
+}
+
 // URL is the public URL, once the server has assigned one.
 func (c *Client) URL() string {
 	c.mu.Lock()
@@ -113,14 +125,43 @@ func (c *Client) emit(e Event) {
 	}
 }
 
-// Run connects and serves until ctx is cancelled or the session ends.
-// Cancellation returns nil.
+// Run keeps the tunnel up until ctx is cancelled, reconnecting with backoff
+// after network failures. Errors the server sends (bad token, replaced, …)
+// end it; cancellation returns nil.
 func (c *Client) Run(ctx context.Context) error {
-	err := c.runSession(ctx)
-	if ctx.Err() != nil {
-		return nil
+	if u, err := url.Parse(c.opts.Server); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		err := fmt.Errorf("bad server URL %q (want http:// or https://)", c.opts.Server)
+		c.emit(Event{Kind: Offline, Err: err})
+		return err
 	}
-	return err
+	bo := newBackoff(500*time.Millisecond, 30*time.Second, rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())))
+	attempt := 0
+	for {
+		err := c.runSession(ctx, func() { bo.Reset(); attempt = 0 })
+		if ctx.Err() != nil {
+			return nil
+		}
+		var re *RemoteError
+		if errors.As(err, &re) && !retryable(re.Code) {
+			kind := Offline
+			if re.Code == protocol.CodeReplaced {
+				kind = Replaced
+			}
+			c.emit(Event{Kind: kind, Err: err})
+			return err
+		}
+		attempt++
+		c.emit(Event{Kind: Reconnecting, Attempt: attempt, Err: err})
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(bo.Next()):
+		}
+	}
+}
+
+func retryable(code string) bool {
+	return code == protocol.CodeShuttingDown || code == protocol.CodeRateLimited
 }
 
 // handshake dials the server, opens yamux and the control stream, and
@@ -184,18 +225,28 @@ func Probe(ctx context.Context, opts Options) error {
 	return sess.Close()
 }
 
-func (c *Client) runSession(ctx context.Context) error {
+func (c *Client) runSession(ctx context.Context, onOnline func()) error {
 	c.mu.Lock()
-	resume := c.session
+	resume, sub := c.session, c.sub
 	c.mu.Unlock()
-	sess, pc, reply, err := handshake(ctx, c.opts, protocol.Msg{Subdomain: c.opts.Subdomain, Resume: resume})
+	if sub == "" {
+		sub = c.opts.Subdomain
+	}
+	sess, pc, reply, err := handshake(ctx, c.opts, protocol.Msg{Subdomain: sub, Resume: resume})
+	var re *RemoteError
+	if err != nil && c.opts.PreferSubdomain && sub != "" && resume == "" && errors.As(err, &re) &&
+		(re.Code == protocol.CodeTaken || re.Code == protocol.CodeInvalid) {
+		c.opts.Logger.Info("preferred subdomain unavailable, using a random one", "subdomain", sub, "reason", re.Code)
+		sess, pc, reply, err = handshake(ctx, c.opts, protocol.Msg{})
+	}
 	if err != nil {
 		return err
 	}
 	defer func() { _ = sess.Close() }()
 	c.mu.Lock()
-	c.url, c.session = reply.URL, reply.Session
+	c.url, c.session, c.sub = reply.URL, reply.Session, reply.Subdomain
 	c.mu.Unlock()
+	onOnline()
 	c.emit(Event{Kind: Online, URL: reply.URL})
 
 	srv := &http.Server{Handler: c.handler, ErrorLog: slog.NewLogLogger(c.opts.Logger.Handler(), slog.LevelDebug)}

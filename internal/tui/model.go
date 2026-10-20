@@ -147,8 +147,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.URL != "" {
 			m.info.PublicURL = msg.URL
 		}
-		if msg.Err != nil {
+		switch {
+		case msg.Err != nil:
 			m.flash = styleBad.Render("✕ " + msg.Err.Error())
+		case msg.Kind == client.Online && msg.RTT == 0:
+			m.flash = ""
 		}
 		if msg.Kind == client.Online && msg.RTT > 0 {
 			m.rtt = msg.RTT

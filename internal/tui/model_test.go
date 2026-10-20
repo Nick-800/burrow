@@ -225,3 +225,15 @@ func TestTickRefreshesMissedEvents(t *testing.T) {
 		t.Fatal("tick should pick up rows whose events were dropped")
 	}
 }
+
+func TestOnlineClearsConnectionError(t *testing.T) {
+	m := newModel(inspect.NewStore(10))
+	m = step(m, ClientEventMsg(client.Event{Kind: client.Reconnecting, Attempt: 1, Err: errors.New("connection to server lost")}))
+	if !strings.Contains(plain(m), "connection to server lost") {
+		t.Fatal("reconnect reason should be shown")
+	}
+	m = step(m, ClientEventMsg(client.Event{Kind: client.Online, URL: "https://x"}))
+	if strings.Contains(plain(m), "connection to server lost") {
+		t.Fatal("coming back online should clear the error")
+	}
+}

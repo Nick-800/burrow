@@ -16,7 +16,7 @@ import (
 )
 
 // stack runs a burrow server on loopback and returns its address and base URL.
-func stack(t *testing.T) (addr, base string) {
+func stack(t *testing.T, tokens ...string) (addr, base string) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -25,7 +25,10 @@ func stack(t *testing.T) (addr, base string) {
 	addr = ln.Addr().String()
 	_, port, _ := net.SplitHostPort(addr)
 	base = "http://burrow.localhost:" + port
-	s, err := server.New(server.Config{Domain: "burrow.localhost", PublicURL: base, Tokens: []string{"good"}})
+	if len(tokens) == 0 {
+		tokens = []string{"good"}
+	}
+	s, err := server.New(server.Config{Domain: "burrow.localhost", PublicURL: base, Tokens: tokens})
 	if err != nil {
 		t.Fatal(err)
 	}
