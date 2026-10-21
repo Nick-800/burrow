@@ -28,6 +28,7 @@ type httpFlags struct {
 	token      string
 	noTUI      bool
 	json       bool
+	newName    bool
 }
 
 func newHTTPCmd() *cobra.Command {
@@ -48,6 +49,7 @@ func newHTTPCmd() *cobra.Command {
 	fl.StringVar(&f.connectTo, "connect-to", "", "dial this host:port instead of the server URL's host")
 	fl.StringVar(&f.token, "token", "", "client token (env BURROW_TOKEN)")
 	fl.BoolVar(&f.noTUI, "no-tui", false, "print one line per request instead of the inspector")
+	fl.BoolVar(&f.newName, "new-name", false, "don't reuse the random name this port had last time")
 	fl.BoolVar(&f.json, "json", false, "print one JSON object per request (implies --no-tui)")
 	return cmd
 }
@@ -92,16 +94,38 @@ func runHTTP(ctx context.Context, stderr io.Writer, port string, f httpFlags) er
 		Server: f.server, ConnectTo: f.connectTo, Token: f.token, Subdomain: f.subdomain,
 		Target: target, HostHeader: f.hostHeader,
 	}
+	// Without --subdomain, ask for the random name this port had last time.
+	var sticky *client.StickyNames
+	portNum, _ := strconv.Atoi(port)
+	if f.subdomain == "" {
+		sticky, _ = client.LoadSticky(client.DefaultStickyPath())
+		if !f.newName {
+			opts.Subdomain, opts.PreferSubdomain = sticky.Get(portNum), true
+		}
+	}
+	var c *client.Client
+	remember := func(e client.Event) {
+		if sticky != nil && e.Kind == client.Online && e.RTT == 0 && c != nil {
+			if sub := c.Subdomain(); sub != "" && sub != sticky.Get(portNum) {
+				_ = sticky.Set(portNum, sub)
+			}
+		}
+	}
 
 	opts.Handler = capture
 	if f.noTUI || f.json || !isTerminal(os.Stdout) {
 		opts.OnEvent = func(e client.Event) {
-			if e.Kind == client.Online && e.RTT == 0 {
+			remember(e)
+			switch {
+			case e.Kind == client.Online && e.RTT == 0:
 				_, _ = fmt.Fprintf(stderr, "burrow: %s → http://%s\n", e.URL, target)
+			case e.Kind == client.Reconnecting:
+				_, _ = fmt.Fprintf(stderr, "burrow: connection lost (%v), reconnecting (attempt %d)\n", e.Err, e.Attempt)
 			}
 		}
 		go inspect.NewPrinter(os.Stdout, f.json).Run(ctx, store)
-		return client.New(opts).Run(ctx)
+		c = client.New(opts)
+		return c.Run(ctx)
 	}
 
 	events := make(chan client.Event, 64)
@@ -111,10 +135,10 @@ func runHTTP(ctx context.Context, stderr io.Writer, port string, f httpFlags) er
 		default:
 		}
 	}
-	opts.OnEvent = send
+	opts.OnEvent = func(e client.Event) { remember(e); send(e) }
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	c := client.New(opts)
+	c = client.New(opts)
 	replayer := &inspect.Replayer{Handler: c.Handler()}
 	actions := tui.Actions{
 		Replay: func(id int) (int, error) {
@@ -135,9 +159,7 @@ func runHTTP(ctx context.Context, stderr io.Writer, port string, f httpFlags) er
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if err := c.Run(ctx); err != nil {
-			send(client.Event{Kind: client.Offline, Err: err})
-		}
+		_ = c.Run(ctx) // fatal errors arrive as Offline/Replaced events
 	}()
 	err = tui.Run(ctx, store, tui.Info{Target: target}, events, actions)
 	cancel()
