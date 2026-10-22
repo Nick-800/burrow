@@ -127,7 +127,14 @@ func (s *Server) runSession(sess *yamux.Session, remote string) {
 		c.reject(protocol.CodeBadVersion, "this server speaks protocol version 1")
 		return
 	}
+	ip := hostOnly(remote)
+	if !s.auth.Allow(ip) {
+		log.Warn("rejected client", "reason", "too many failed logins")
+		c.reject(protocol.CodeRateLimited, "too many failed logins; try again in a minute")
+		return
+	}
 	if !s.validToken(hello.Token) {
+		s.auth.Fail(ip)
 		log.Info("rejected client", "reason", "bad token")
 		c.reject(protocol.CodeBadToken, "token not accepted")
 		return
@@ -139,7 +146,7 @@ func (s *Server) runSession(sess *yamux.Session, remote string) {
 		return
 	}
 
-	t := &Tunnel{Token: hello.Token}
+	t := &Tunnel{Token: hello.Token, slots: make(chan struct{}, s.cfg.MaxStreamsPerTunnel)}
 	t.Open = func(context.Context) (net.Conn, error) { return sess.Open() }
 	t.Close = func(code, msg string) { c.reject(code, msg) }
 	t.rt = &http.Transport{

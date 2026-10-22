@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/hashicorp/yamux"
+
+	"github.com/Nick-800/burrow/internal/protocol"
 )
 
 // Config holds server settings. Zero values get the spec's defaults.
@@ -51,6 +53,7 @@ type Server struct {
 	domain string
 	public *url.URL
 	reg    *Registry
+	auth   *authLimiter
 	log    *slog.Logger
 	errLog *log.Logger
 
@@ -82,6 +85,7 @@ func New(cfg Config) (*Server, error) {
 		domain:   domain,
 		public:   pub,
 		reg:      NewRegistry(time.Now, cfg.Grace, cfg.MaxTunnelsPerToken),
+		auth:     newAuthLimiter(5, time.Minute, time.Now),
 		log:      cfg.Logger,
 		errLog:   slog.NewLogLogger(cfg.Logger.Handler(), slog.LevelDebug),
 		sessions: map[*yamux.Session]struct{}{},
@@ -114,6 +118,16 @@ func (s *Server) Close() error {
 		_ = sess.Close()
 	}
 	return nil
+}
+
+// Shutdown tells every connected client the server is going away (they
+// reconnect with backoff) and then closes. Call it after the public
+// http.Server's Shutdown has drained in-flight requests.
+func (s *Server) Shutdown() {
+	for _, t := range s.reg.Live() {
+		t.Close(protocol.CodeShuttingDown, "server is restarting")
+	}
+	_ = s.Close()
 }
 
 // tunnelURL builds the public URL for sub from the configured base.

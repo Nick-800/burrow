@@ -39,3 +39,9 @@ func LocalDown(w http.ResponseWriter, target string) {
 	Write(w, http.StatusBadGateway, "local_down", "Local app not responding",
 		"nothing listening on <code>"+html.EscapeString(target)+"</code>. Start your app and try again.")
 }
+
+// Busy is the 503 when a tunnel has too many requests in flight.
+func Busy(w http.ResponseWriter) {
+	Write(w, http.StatusServiceUnavailable, "busy", "Tunnel busy",
+		"This tunnel has too many requests in flight. Try again in a moment.")
+}

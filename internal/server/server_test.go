@@ -46,7 +46,19 @@ func startServer(t *testing.T, cfg Config) (*Server, string) {
 }
 
 // dialRawClient upgrades a connection by hand, opens yamux and sends hello.
+// It answers pings in the background.
 func dialRawClient(t *testing.T, addr string, hello protocol.Msg) (*yamux.Session, protocol.Msg) {
+	t.Helper()
+	return dialRaw(t, addr, hello, true)
+}
+
+// dialRawClientSilent is dialRawClient for a client that never answers pings.
+func dialRawClientSilent(t *testing.T, addr string, hello protocol.Msg) (*yamux.Session, protocol.Msg) {
+	t.Helper()
+	return dialRaw(t, addr, hello, false)
+}
+
+func dialRaw(t *testing.T, addr string, hello protocol.Msg, answerPings bool) (*yamux.Session, protocol.Msg) {
 	t.Helper()
 	c, err := net.Dial("tcp", addr)
 	if err != nil {
@@ -86,6 +98,9 @@ func dialRawClient(t *testing.T, addr string, hello protocol.Msg) (*yamux.Sessio
 	reply, err := pc.Recv()
 	if err != nil {
 		t.Fatalf("recv reply: %v", err)
+	}
+	if !answerPings {
+		return sess, reply
 	}
 	go func() { // answer pings so the session stays up
 		for {

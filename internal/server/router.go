@@ -63,6 +63,13 @@ func (s *Server) serveTunnel(w http.ResponseWriter, r *http.Request, sub string)
 		pages.Reconnecting(w)
 		return
 	}
+	select {
+	case t.slots <- struct{}{}:
+		defer func() { <-t.slots }()
+	default:
+		pages.Busy(w)
+		return
+	}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(&url.URL{Scheme: "http", Host: "tunnel"})

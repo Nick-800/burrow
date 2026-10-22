@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -24,9 +25,16 @@ import (
 type stack struct {
 	addr string // server listen address
 	base string // public base URL
+	hs   *http.Server
+	srv  *server.Server
 }
 
 func startStack(t *testing.T) *stack {
+	t.Helper()
+	return startStackWith(t, server.Config{})
+}
+
+func startStackWith(t *testing.T, cfg server.Config) *stack {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -35,14 +43,15 @@ func startStack(t *testing.T) *stack {
 	addr := ln.Addr().String()
 	_, port, _ := net.SplitHostPort(addr)
 	base := "http://burrow.localhost:" + port
-	s, err := server.New(server.Config{Domain: "burrow.localhost", PublicURL: base, Tokens: []string{"good"}})
+	cfg.Domain, cfg.PublicURL, cfg.Tokens = "burrow.localhost", base, []string{"good"}
+	s, err := server.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	hs := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = hs.Serve(ln) }()
 	t.Cleanup(func() { _ = hs.Close(); _ = s.Close() })
-	return &stack{addr: addr, base: base}
+	return &stack{addr: addr, base: base, hs: hs, srv: s}
 }
 
 // tunnel starts a client for sub pointing at backend and returns its public URL.
@@ -65,10 +74,22 @@ func (s *stack) tunnelWith(t *testing.T, sub string, backend http.Handler, wrap 
 
 func (s *stack) tunnelTo(t *testing.T, sub, target string, wrap func(http.Handler) http.Handler) string {
 	t.Helper()
+	u, _ := s.tunnelEvents(t, sub, target, wrap)
+	return u
+}
+
+// tunnelEvents is tunnelTo that also returns every client event after Online.
+func (s *stack) tunnelEvents(t *testing.T, sub, target string, wrap func(http.Handler) http.Handler) (string, <-chan client.Event) {
+	t.Helper()
 	online := make(chan string, 4)
+	all := make(chan client.Event, 64)
 	c := client.New(client.Options{
 		Server: s.base, ConnectTo: s.addr, Token: "good", Subdomain: sub, Target: target, Handler: wrap,
 		OnEvent: func(e client.Event) {
+			select {
+			case all <- e:
+			default:
+			}
 			if e.Kind == client.Online {
 				select {
 				case online <- e.URL:
@@ -83,10 +104,10 @@ func (s *stack) tunnelTo(t *testing.T, sub, target string, wrap func(http.Handle
 	t.Cleanup(func() { cancel(); <-done })
 	select {
 	case u := <-online:
-		return u
+		return u, all
 	case <-time.After(5 * time.Second):
 		t.Fatal("tunnel never came online")
-		return ""
+		return "", nil
 	}
 }
 
@@ -251,5 +272,119 @@ func TestE2E_CaptureKeepsStreamingAndBodies(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("capture buffered a streaming response")
+	}
+}
+
+func TestE2E_StreamLimit503(t *testing.T) {
+	s := startStackWith(t, server.Config{MaxStreamsPerTunnel: 2})
+	release := make(chan struct{})
+	started := make(chan struct{}, 3)
+	u := s.tunnel(t, "busy", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		started <- struct{}{}
+		<-release
+	}))
+	codes := make(chan int, 3)
+	for range 2 {
+		go func() {
+			req, _ := http.NewRequest(http.MethodGet, u+"/", nil)
+			codes <- s.do(t, req).StatusCode
+		}()
+	}
+	<-started
+	<-started
+	req, _ := http.NewRequest(http.MethodGet, u+"/", nil)
+	resp := s.do(t, req)
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("X-Burrow-Error") != "busy" {
+		t.Fatalf("3rd concurrent request: %d %q, want 503 busy", resp.StatusCode, resp.Header.Get("X-Burrow-Error"))
+	}
+	close(release)
+	for range 2 {
+		if c := <-codes; c != 200 {
+			t.Fatalf("held request finished with %d", c)
+		}
+	}
+	req, _ = http.NewRequest(http.MethodGet, u+"/", nil)
+	if c := s.do(t, req).StatusCode; c != 200 {
+		t.Fatalf("after release: %d, slots should be freed", c)
+	}
+}
+
+func TestE2E_WebSocketEcho(t *testing.T) {
+	s := startStack(t)
+	u := s.tunnel(t, "wsecho", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") != "websocket" {
+			http.Error(w, "want upgrade", 400)
+			return
+		}
+		conn, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		_ = brw.Flush()
+		_, _ = io.Copy(conn, brw)
+	}))
+	conn, err := net.Dial("tcp", s.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	host := strings.TrimPrefix(u, "http://")
+	_, _ = fmt.Fprintf(conn, "GET /socket HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n", host)
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil || resp.StatusCode != 101 {
+		t.Fatalf("upgrade through tunnel: %v %v", resp, err)
+	}
+	for _, msg := range []string{"hello", "again"} {
+		_, _ = io.WriteString(conn, msg)
+		buf := make([]byte, len(msg))
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, err := io.ReadFull(br, buf); err != nil || string(buf) != msg {
+			t.Fatalf("echo %q = %q, %v", msg, buf, err)
+		}
+	}
+}
+
+func TestE2E_ShutdownDrains(t *testing.T) {
+	s := startStack(t)
+	inHandler := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(inHandler)
+		time.Sleep(300 * time.Millisecond)
+		_, _ = io.WriteString(w, "finished")
+	}))
+	defer slow.Close()
+	su, sevents := s.tunnelEvents(t, "slow", strings.TrimPrefix(slow.URL, "http://"), nil)
+	got := make(chan string, 1)
+	go func() {
+		req, _ := http.NewRequest(http.MethodGet, su+"/", nil)
+		resp := s.do(t, req)
+		got <- fmt.Sprintf("%d %s", resp.StatusCode, readAll(t, resp.Body))
+	}()
+	<-inHandler
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.hs.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.srv.Shutdown()
+	if r := <-got; r != "200 finished" {
+		t.Fatalf("in-flight request: %q", r)
+	}
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case e := <-sevents:
+			switch e.Kind {
+			case client.Reconnecting:
+				return
+			case client.Offline, client.Replaced:
+				t.Fatalf("server shutdown should make clients reconnect, got %v (%v)", e.Kind, e.Err)
+			}
+		case <-deadline:
+			t.Fatal("client never noticed the shutdown")
+		}
 	}
 }

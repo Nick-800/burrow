@@ -289,6 +289,7 @@ func (c *Client) controlLoop(sess *yamux.Session, pc *protocol.Conn, publicURL s
 	tick := time.NewTicker(c.opts.pingInterval)
 	defer tick.Stop()
 	var sent time.Time
+	missed := 0
 	for {
 		select {
 		case <-sess.CloseChan():
@@ -301,12 +302,18 @@ func (c *Client) controlLoop(sess *yamux.Session, pc *protocol.Conn, publicURL s
 			}
 			return errors.New("connection to server lost")
 		case <-pongs:
+			missed = 0
 			if !sent.IsZero() {
 				c.emit(Event{Kind: Online, URL: publicURL, RTT: time.Since(sent)})
 			}
 		case <-tick.C:
+			if missed >= 3 {
+				_ = sess.Close()
+				return errors.New("server stopped answering (connection went stale)")
+			}
+			missed++
 			sent = time.Now()
-			_ = pc.Send(protocol.Msg{Type: protocol.TypePing})
+			go func() { _ = pc.Send(protocol.Msg{Type: protocol.TypePing}) }() // a stale conn may block writes
 		}
 	}
 }

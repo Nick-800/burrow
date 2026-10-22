@@ -136,3 +136,74 @@ func TestBadServerURLEmitsOffline(t *testing.T) {
 		t.Fatal("Offline event should carry the error")
 	}
 }
+
+// blackhole makes a conn go silent: reads block until close, writes vanish.
+type blackhole struct {
+	net.Conn
+	mu     sync.Mutex
+	silent bool
+	closed chan struct{}
+}
+
+func (b *blackhole) Read(p []byte) (int, error) {
+	n, err := b.Conn.Read(p)
+	b.mu.Lock()
+	silent := b.silent
+	b.mu.Unlock()
+	if silent {
+		<-b.closed
+		return 0, net.ErrClosed
+	}
+	return n, err
+}
+
+func (b *blackhole) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	silent := b.silent
+	b.mu.Unlock()
+	if silent {
+		return len(p), nil
+	}
+	return b.Conn.Write(p)
+}
+
+func (b *blackhole) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	select {
+	case <-b.closed:
+	default:
+		close(b.closed)
+	}
+	return b.Conn.Close()
+}
+
+func TestClientDetectsDeadServer(t *testing.T) {
+	addr, base := stack(t)
+	var mu sync.Mutex
+	var first *blackhole
+	opts := Options{
+		Server: base, ConnectTo: addr, Token: "good", Target: "127.0.0.1:1", pingInterval: 50 * time.Millisecond,
+		dialHook: func(c net.Conn) net.Conn {
+			mu.Lock()
+			defer mu.Unlock()
+			b := &blackhole{Conn: c, closed: make(chan struct{})}
+			if first == nil {
+				first = b
+			}
+			return b
+		},
+	}
+	ev := events(t, &opts)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = New(opts).Run(ctx) }()
+	waitEvent(t, ev, Online)
+	mu.Lock()
+	first.mu.Lock()
+	first.silent = true // laptop went to sleep: the connection is half-open
+	first.mu.Unlock()
+	mu.Unlock()
+	waitEvent(t, ev, Reconnecting)
+	waitEvent(t, ev, Online)
+}

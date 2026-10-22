@@ -49,7 +49,8 @@ type Tunnel struct {
 	// Close tells the client why it is being dropped and closes the session.
 	Close func(code, msg string)
 
-	rt *http.Transport // round-trips public requests over this tunnel's streams
+	rt    *http.Transport // round-trips public requests over this tunnel's streams
+	slots chan struct{}   // limits concurrent proxied requests
 }
 
 type entry struct {
