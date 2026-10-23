@@ -100,3 +100,12 @@ func TestServerFlagsOverrideFile(t *testing.T) {
 		t.Fatalf("got %+v", f)
 	}
 }
+
+func TestDefaultListen(t *testing.T) {
+	if got := defaultListen("auto"); got != ":443" {
+		t.Fatalf("auto: %q", got)
+	}
+	if got := defaultListen("off"); got != ":8080" {
+		t.Fatalf("off: %q", got)
+	}
+}

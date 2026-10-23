@@ -26,6 +26,10 @@ type serverFlags struct {
 	publicURL string
 	logFormat string
 	grace     time.Duration
+	httpAddr  string
+	certDir   string
+	acmeEmail string
+	acmeCA    string
 }
 
 func newServerCmd() *cobra.Command {
@@ -43,9 +47,13 @@ func newServerCmd() *cobra.Command {
 	}
 	fl := cmd.Flags()
 	fl.String("config", "", "server config file (TOML); flags override it")
-	fl.String("listen", ":8080", "address to listen on")
+	fl.String("listen", "", "address to listen on (default :443 with --tls auto, :8080 with --tls off)")
 	fl.String("domain", "", "apex domain; tunnels live at <name>.<domain>")
-	fl.String("tls", "off", "TLS mode: off")
+	fl.String("tls", "off", "TLS mode: auto (Let's Encrypt, needs ports 80 and 443) or off (plain HTTP, e.g. behind nginx/Caddy)")
+	fl.String("http-listen", ":80", "with --tls auto: address for ACME challenges and http→https redirects")
+	fl.String("cert-dir", "/var/lib/burrow/certs", "with --tls auto: where certificates are stored")
+	fl.String("acme-email", "", "with --tls auto: email for Let's Encrypt expiry notices")
+	fl.String("acme-ca", "", "with --tls auto: ACME directory URL (default Let's Encrypt production)")
 	fl.StringArray("token", nil, "accepted client token (repeatable)")
 	fl.String("public-url", "", "base URL tunnels are announced under (default derived from --domain, --listen, --tls)")
 	fl.String("log-format", "text", "log format: text or json")
@@ -57,7 +65,10 @@ func newServerCmd() *cobra.Command {
 func serverSettings(cmd *cobra.Command) (serverFlags, error) {
 	fl := cmd.Flags()
 	str := func(name string) string { v, _ := fl.GetString(name); return v }
-	f := serverFlags{listen: str("listen"), domain: str("domain"), tls: str("tls"), publicURL: str("public-url"), logFormat: str("log-format")}
+	f := serverFlags{
+		listen: str("listen"), domain: str("domain"), tls: str("tls"), publicURL: str("public-url"), logFormat: str("log-format"),
+		httpAddr: str("http-listen"), certDir: str("cert-dir"), acmeEmail: str("acme-email"), acmeCA: str("acme-ca"),
+	}
 	f.tokens, _ = fl.GetStringArray("token")
 	path := str("config")
 	if path == "" {
@@ -77,11 +88,22 @@ func serverSettings(cmd *cobra.Command) (serverFlags, error) {
 	pick("tls", &f.tls, fc.TLS)
 	pick("public-url", &f.publicURL, fc.PublicURL)
 	pick("log-format", &f.logFormat, fc.LogFormat)
+	pick("cert-dir", &f.certDir, fc.CertDir)
+	pick("acme-email", &f.acmeEmail, fc.ACMEEmail)
+	pick("acme-ca", &f.acmeCA, fc.ACMECA)
 	if !fl.Changed("token") && len(fc.Tokens) > 0 {
 		f.tokens = fc.Tokens
 	}
 	f.grace = fc.Grace.Duration
 	return f, nil
+}
+
+// defaultListen is :443 for automatic TLS and :8080 for plain HTTP.
+func defaultListen(tlsMode string) string {
+	if tlsMode == "auto" {
+		return ":443"
+	}
+	return ":8080"
 }
 
 // defaultPublicURL is https://<domain> with TLS, otherwise
@@ -119,8 +141,11 @@ func runServer(ctx context.Context, f serverFlags) error {
 	if len(f.tokens) == 0 {
 		return errors.New("at least one --token is required (generate one with `burrow token new`)")
 	}
-	if f.tls != "off" {
-		return fmt.Errorf("unknown --tls mode %q", f.tls)
+	if f.tls != "off" && f.tls != "auto" {
+		return fmt.Errorf("unknown --tls mode %q (want auto or off)", f.tls)
+	}
+	if f.listen == "" {
+		f.listen = defaultListen(f.tls)
 	}
 	if f.publicURL == "" {
 		f.publicURL = defaultPublicURL(f.domain, f.listen, f.tls)
@@ -133,6 +158,11 @@ func runServer(ctx context.Context, f serverFlags) error {
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if f.tls == "auto" {
+		return s.ServeAutoTLS(ctx, server.AutoTLS{
+			HTTPSAddr: f.listen, HTTPAddr: f.httpAddr, CertDir: f.certDir, Email: f.acmeEmail, CA: f.acmeCA,
+		})
+	}
 	hs := &http.Server{
 		Addr:              f.listen,
 		Handler:           s.Handler(),
