@@ -58,14 +58,25 @@ func dialRawClientSilent(t *testing.T, addr string, hello protocol.Msg) (*yamux.
 	return dialRaw(t, addr, hello, false)
 }
 
+// dialRawVia is dialRawClient as if relayed by a proxy for visitor xff.
+func dialRawVia(t *testing.T, addr, xff string, hello protocol.Msg) (*yamux.Session, protocol.Msg) {
+	t.Helper()
+	return dialRawHdr(t, addr, "X-Forwarded-For: "+xff+"\r\n", hello, true)
+}
+
 func dialRaw(t *testing.T, addr string, hello protocol.Msg, answerPings bool) (*yamux.Session, protocol.Msg) {
+	t.Helper()
+	return dialRawHdr(t, addr, "", hello, answerPings)
+}
+
+func dialRawHdr(t *testing.T, addr, extra string, hello protocol.Msg, answerPings bool) (*yamux.Session, protocol.Msg) {
 	t.Helper()
 	c, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n",
-		protocol.ConnectPath, testDomain, protocol.UpgradeToken)
+	_, _ = fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: %s\r\n%s\r\n",
+		protocol.ConnectPath, testDomain, protocol.UpgradeToken, extra)
 	br := bufio.NewReader(c)
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil {

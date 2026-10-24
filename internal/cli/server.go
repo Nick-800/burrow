@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -19,17 +21,20 @@ import (
 )
 
 type serverFlags struct {
-	listen    string
-	domain    string
-	tls       string
-	tokens    []string
-	publicURL string
-	logFormat string
-	grace     time.Duration
-	httpAddr  string
-	certDir   string
-	acmeEmail string
-	acmeCA    string
+	listen     string
+	domain     string
+	tls        string
+	tokens     []string
+	trusted    []string
+	publicURL  string
+	logFormat  string
+	grace      time.Duration
+	maxTunnels int
+	maxStreams int
+	httpAddr   string
+	certDir    string
+	acmeEmail  string
+	acmeCA     string
 }
 
 func newServerCmd() *cobra.Command {
@@ -55,6 +60,7 @@ func newServerCmd() *cobra.Command {
 	fl.String("acme-email", "", "with --tls auto: email for Let's Encrypt expiry notices")
 	fl.String("acme-ca", "", "with --tls auto: ACME directory URL (default Let's Encrypt production)")
 	fl.StringArray("token", nil, "accepted client token (repeatable)")
+	fl.StringSlice("trusted-proxies", nil, "reverse proxies (CIDRs or IPs) whose X-Forwarded-* headers are trusted, e.g. 127.0.0.1/32")
 	fl.String("public-url", "", "base URL tunnels are announced under (default derived from --domain, --listen, --tls)")
 	fl.String("log-format", "text", "log format: text or json")
 	return cmd
@@ -70,6 +76,7 @@ func serverSettings(cmd *cobra.Command) (serverFlags, error) {
 		httpAddr: str("http-listen"), certDir: str("cert-dir"), acmeEmail: str("acme-email"), acmeCA: str("acme-ca"),
 	}
 	f.tokens, _ = fl.GetStringArray("token")
+	f.trusted, _ = fl.GetStringSlice("trusted-proxies")
 	path := str("config")
 	if path == "" {
 		return f, nil
@@ -88,14 +95,37 @@ func serverSettings(cmd *cobra.Command) (serverFlags, error) {
 	pick("tls", &f.tls, fc.TLS)
 	pick("public-url", &f.publicURL, fc.PublicURL)
 	pick("log-format", &f.logFormat, fc.LogFormat)
+	pick("http-listen", &f.httpAddr, fc.HTTPListen)
 	pick("cert-dir", &f.certDir, fc.CertDir)
 	pick("acme-email", &f.acmeEmail, fc.ACMEEmail)
 	pick("acme-ca", &f.acmeCA, fc.ACMECA)
+	if !fl.Changed("trusted-proxies") && len(fc.TrustedProxies) > 0 {
+		f.trusted = fc.TrustedProxies
+	}
 	if !fl.Changed("token") && len(fc.Tokens) > 0 {
 		f.tokens = fc.Tokens
 	}
 	f.grace = fc.Grace.Duration
+	f.maxTunnels, f.maxStreams = fc.MaxTunnelsPerToken, fc.MaxStreamsPerTunnel
 	return f, nil
+}
+
+// parseTrustedProxies accepts CIDRs and bare IPs (as a single-address prefix).
+func parseTrustedProxies(in []string) ([]netip.Prefix, error) {
+	out := make([]netip.Prefix, 0, len(in))
+	for _, v := range in {
+		v = strings.TrimSpace(v)
+		if p, err := netip.ParsePrefix(v); err == nil {
+			out = append(out, p.Masked())
+			continue
+		}
+		ip, err := netip.ParseAddr(v)
+		if err != nil {
+			return nil, fmt.Errorf("--trusted-proxies: %q is not an IP or CIDR", v)
+		}
+		out = append(out, netip.PrefixFrom(ip, ip.BitLen()))
+	}
+	return out, nil
 }
 
 // defaultListen is :443 for automatic TLS and :8080 for plain HTTP.
@@ -150,7 +180,15 @@ func runServer(ctx context.Context, f serverFlags) error {
 	if f.publicURL == "" {
 		f.publicURL = defaultPublicURL(f.domain, f.listen, f.tls)
 	}
-	s, err := server.New(server.Config{Domain: f.domain, PublicURL: f.publicURL, Tokens: f.tokens, Grace: f.grace, Logger: log})
+	trusted, err := parseTrustedProxies(f.trusted)
+	if err != nil {
+		return err
+	}
+	s, err := server.New(server.Config{
+		Domain: f.domain, PublicURL: f.publicURL, Tokens: f.tokens, Grace: f.grace,
+		MaxTunnelsPerToken: f.maxTunnels, MaxStreamsPerTunnel: f.maxStreams,
+		TrustedProxies: trusted, Logger: log,
+	})
 	if err != nil {
 		return err
 	}

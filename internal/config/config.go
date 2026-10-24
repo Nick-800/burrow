@@ -118,6 +118,7 @@ type Server struct {
 	Grace               Duration `toml:"grace"`
 	MaxTunnelsPerToken  int      `toml:"max_tunnels_per_token"`
 	MaxStreamsPerTunnel int      `toml:"max_streams_per_tunnel"`
+	HTTPListen          string   `toml:"http_listen"`
 	CertDir             string   `toml:"cert_dir"`
 	ACMEEmail           string   `toml:"acme_email"`
 	ACMECA              string   `toml:"acme_ca"`

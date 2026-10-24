@@ -13,6 +13,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/netip"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +46,10 @@ func startStackWith(t *testing.T, cfg server.Config) *stack {
 	addr := ln.Addr().String()
 	_, port, _ := net.SplitHostPort(addr)
 	base := "http://burrow.localhost:" + port
-	cfg.Domain, cfg.PublicURL, cfg.Tokens = "burrow.localhost", base, []string{"good"}
+	cfg.Domain, cfg.Tokens = "burrow.localhost", []string{"good"}
+	if cfg.PublicURL == "" {
+		cfg.PublicURL = base
+	}
 	s, err := server.New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -309,9 +315,9 @@ func TestE2E_StreamLimit503(t *testing.T) {
 	}
 }
 
-func TestE2E_WebSocketEcho(t *testing.T) {
-	s := startStack(t)
-	u := s.tunnel(t, "wsecho", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// wsEcho is a backend that upgrades and echoes bytes back.
+func wsEcho() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Upgrade") != "websocket" {
 			http.Error(w, "want upgrade", 400)
 			return
@@ -324,13 +330,18 @@ func TestE2E_WebSocketEcho(t *testing.T) {
 		_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
 		_ = brw.Flush()
 		_, _ = io.Copy(conn, brw)
-	}))
-	conn, err := net.Dial("tcp", s.addr)
+	})
+}
+
+// checkWSEcho upgrades u (a public tunnel URL) via addr and checks the echo.
+func checkWSEcho(t *testing.T, addr, u string) {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close() }()
-	host := strings.TrimPrefix(u, "http://")
+	host := u[strings.Index(u, "://")+3:]
 	_, _ = fmt.Fprintf(conn, "GET /socket HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n", host)
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, nil)
@@ -344,6 +355,61 @@ func TestE2E_WebSocketEcho(t *testing.T) {
 		if _, err := io.ReadFull(br, buf); err != nil || string(buf) != msg {
 			t.Fatalf("echo %q = %q, %v", msg, buf, err)
 		}
+	}
+}
+
+func TestE2E_WebSocketEcho(t *testing.T) {
+	s := startStack(t)
+	checkWSEcho(t, s.addr, s.tunnel(t, "wsecho", wsEcho()))
+}
+
+// TestE2E_BehindProxy puts a TLS-terminating-style reverse proxy (it says
+// X-Forwarded-Proto: https) in front of a server that trusts it.
+func TestE2E_BehindProxy(t *testing.T) {
+	s := startStackWith(t, server.Config{
+		PublicURL:      "https://burrow.localhost",
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+	})
+	front := httptest.NewServer(&httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
+		pr.SetURL(&url.URL{Scheme: "http", Host: s.addr})
+		pr.Out.Host = pr.In.Host
+		pr.Out.Header["X-Forwarded-For"] = pr.In.Header["X-Forwarded-For"] // like nginx's $proxy_add_x_forwarded_for
+		pr.SetXForwarded()
+		pr.Out.Header.Set("X-Forwarded-Proto", "https")
+	}})
+	defer front.Close()
+	via := &stack{addr: strings.TrimPrefix(front.URL, "http://"), base: s.base}
+
+	u := via.tunnel(t, "behind", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") != "" {
+			wsEcho().ServeHTTP(w, r)
+			return
+		}
+		_, _ = fmt.Fprintf(w, "%s|%s|%s", r.Header.Get("X-Forwarded-For"), r.Header.Get("X-Forwarded-Host"), r.Header.Get("X-Forwarded-Proto"))
+	}))
+	if u != "https://behind.burrow.localhost" {
+		t.Fatalf("welcome URL = %q, want the --public-url scheme", u)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://behind.burrow.localhost/", nil)
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	got := readAll(t, via.do(t, req).Body)
+	xff, rest, _ := strings.Cut(got, "|")
+	if !strings.HasPrefix(xff, "203.0.113.9, ") || rest != "behind.burrow.localhost|https" {
+		t.Fatalf("backend saw %q; want the visitor's XFF chain kept and proto https", got)
+	}
+	checkWSEcho(t, via.addr, "http://behind.burrow.localhost")
+}
+
+func TestE2E_UntrustedXFFIsReplaced(t *testing.T) {
+	s := startStack(t)
+	u := s.tunnel(t, "spoof", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.Header.Get("X-Forwarded-For")+"|"+r.Header.Get("X-Forwarded-Proto"))
+	}))
+	req, _ := http.NewRequest(http.MethodGet, u+"/", nil)
+	req.Header.Set("X-Forwarded-For", "6.6.6.6")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	if got := readAll(t, s.do(t, req).Body); got != "127.0.0.1|http" {
+		t.Fatalf("untrusted peer's forwarded headers must be replaced, backend saw %q", got)
 	}
 }
 

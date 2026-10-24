@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -72,12 +74,50 @@ func dial(ctx context.Context, server *url.URL, connectTo string) (net.Conn, err
 		return nil, fmt.Errorf("read upgrade response: %w", err)
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 		_ = conn.Close()
-		return nil, fmt.Errorf("server answered %s instead of upgrading (is a proxy dropping the Upgrade header?): %s",
-			resp.Status, strings.TrimSpace(string(body)))
+		return nil, upgradeError(resp.StatusCode, resp.Header.Get("Content-Type"), body)
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return bufConn{conn, br}, nil
+}
+
+// upgradeError explains a non-101 answer to the connect request on one line,
+// with a hint for the usual causes.
+func upgradeError(status int, contentType string, body []byte) error {
+	hint := ""
+	switch status {
+	case http.StatusBadRequest:
+		hint = " (is a proxy dropping the Upgrade header?)"
+	case http.StatusNotFound:
+		hint = " (nothing at " + protocol.ConnectPath + ": is --server pointing at a burrow server?)"
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		hint = " (a proxy answered: is the burrow server running behind it?)"
+	}
+	msg := fmt.Sprintf("server answered %d %s instead of upgrading%s", status, http.StatusText(status), hint)
+	if detail := bodySummary(contentType, body); detail != "" {
+		msg += ": " + detail
+	}
+	return errors.New(msg)
+}
+
+var htmlTitle = regexp.MustCompile(`(?is)<title>(.*?)</title>`)
+
+// bodySummary is a short one-line version of an error body; HTML pages are
+// reduced to their <title>, and dropped if that just repeats the status.
+func bodySummary(contentType string, body []byte) string {
+	s := string(body)
+	if strings.Contains(contentType, "html") || strings.HasPrefix(strings.TrimSpace(s), "<") {
+		m := htmlTitle.FindStringSubmatch(s)
+		if m == nil {
+			return ""
+		}
+		s = m[1]
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 120 {
+		s = string(r[:120]) + "…"
+	}
+	return s
 }

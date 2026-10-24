@@ -74,7 +74,7 @@ func (s *Server) serveTunnel(w http.ResponseWriter, r *http.Request, sub string)
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(&url.URL{Scheme: "http", Host: "tunnel"})
 			pr.Out.Host = pr.In.Host
-			pr.SetXForwarded()
+			setForwarded(pr, s.cfg.TrustedProxies)
 		},
 		Transport:     t.rt,
 		FlushInterval: -1,

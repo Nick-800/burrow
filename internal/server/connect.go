@@ -78,7 +78,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.untrack(sess)
-	s.runSession(sess, r.RemoteAddr)
+	s.runSession(sess, clientIP(r, s.cfg.TrustedProxies))
 }
 
 // control bundles a session's control stream.
@@ -127,7 +127,7 @@ func (s *Server) runSession(sess *yamux.Session, remote string) {
 		c.reject(protocol.CodeBadVersion, "this server speaks protocol version 1")
 		return
 	}
-	ip := hostOnly(remote)
+	ip := remote
 	if !s.auth.Allow(ip) {
 		log.Warn("rejected client", "reason", "too many failed logins")
 		c.reject(protocol.CodeRateLimited, "too many failed logins; try again in a minute")

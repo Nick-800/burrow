@@ -7,6 +7,7 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -26,7 +27,10 @@ type Config struct {
 	MaxTunnelsPerToken  int
 	MaxStreamsPerTunnel int
 	PingInterval        time.Duration
-	Logger              *slog.Logger
+	// TrustedProxies are the reverse proxies (nginx, Caddy) allowed to tell
+	// us the visitor's address and scheme via X-Forwarded-*.
+	TrustedProxies []netip.Prefix
+	Logger         *slog.Logger
 }
 
 func (c *Config) withDefaults() {

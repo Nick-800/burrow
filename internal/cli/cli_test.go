@@ -109,3 +109,42 @@ func TestDefaultListen(t *testing.T) {
 		t.Fatalf("off: %q", got)
 	}
 }
+
+func TestParseTrustedProxies(t *testing.T) {
+	got, err := parseTrustedProxies([]string{"127.0.0.1/32", "10.0.0.0/8", "::1", " 192.168.1.5 "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"127.0.0.1/32", "10.0.0.0/8", "::1/128", "192.168.1.5/32"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v", got)
+	}
+	for i := range want {
+		if got[i].String() != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	if _, err := parseTrustedProxies([]string{"nope"}); err == nil || !strings.Contains(err.Error(), "nope") {
+		t.Fatalf("bad entry: %v", err)
+	}
+}
+
+func TestServerFileLimitsAndProxies(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.toml")
+	_ = os.WriteFile(path, []byte(`domain = "x.example"
+tokens = ["a"]
+max_tunnels_per_token = 9
+max_streams_per_tunnel = 42
+http_listen = ":8081"
+trusted_proxies = ["127.0.0.1/32"]
+`), 0o600)
+	cmd := newServerCmd()
+	_ = cmd.Flags().Parse([]string{"--config", path})
+	f, err := serverSettings(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.maxTunnels != 9 || f.maxStreams != 42 || f.httpAddr != ":8081" || len(f.trusted) != 1 {
+		t.Fatalf("file values not applied: %+v", f)
+	}
+}
