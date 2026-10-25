@@ -1,0 +1,27 @@
+# burrow server config. Flags given on the command line win over this file.
+# Generate tokens with `burrow token new`; keep this file readable only by root
+# and the service (0640).
+
+domain = "burrow.example.com"     # tunnels live at <name>.burrow.example.com
+tokens = [
+  # "paste-a-token-from-burrow-token-new",
+]
+
+# ── Shape A: burrow owns ports 80 and 443 and gets certificates itself ──
+tls = "auto"
+listen = ":443"
+http_listen = ":80"                # ACME HTTP-01 challenges + redirect to https
+cert_dir = "/var/lib/burrow/certs"
+acme_email = "you@example.com"     # Let's Encrypt expiry notices
+# acme_ca = "https://acme-staging-v02.api.letsencrypt.org/directory"  # try staging first
+
+# ── Shape B: nginx or Caddy in front terminates TLS ──
+# tls = "off"
+# listen = "127.0.0.1:8080"
+# public_url = "https://burrow.example.com"
+# trusted_proxies = ["127.0.0.1/32", "::1/128"]
+
+# grace = "60s"                     # how long a dropped client keeps its name
+# max_tunnels_per_token = 5
+# max_streams_per_tunnel = 100      # concurrent requests per tunnel before 503
+# log_format = "json"               # or "text"

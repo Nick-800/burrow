@@ -1,0 +1,21 @@
+# Caddy in front of `burrow server --tls off --listen 127.0.0.1:8080
+#   --public-url https://burrow.example.com --trusted-proxies 127.0.0.1/32`
+#
+# The wildcard certificate needs a DNS-01 module, so build Caddy with your
+# DNS provider, e.g.:  xcaddy build --with github.com/caddy-dns/cloudflare
+# and export CLOUDFLARE_API_TOKEN for the caddy service.
+#
+# Caddy passes Upgrade (WebSockets and burrow's own connection) and
+# X-Forwarded-* through on its own.
+
+burrow.example.com, *.burrow.example.com {
+	tls {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+		transport http {
+			read_timeout 0
+		}
+	}
+}
