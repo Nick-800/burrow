@@ -51,3 +51,12 @@ func TestRedirectToHTTPS(t *testing.T) {
 		}
 	}
 }
+
+func TestListenPort(t *testing.T) {
+	cases := map[string]int{":443": 443, "0.0.0.0:8443": 8443, "[::]:80": 80, "127.0.0.1:18081": 18081, "": 0, "nonsense": 0}
+	for in, want := range cases {
+		if got := listenPort(in); got != want {
+			t.Errorf("listenPort(%q) = %d, want %d", in, got, want)
+		}
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/caddyserver/certmagic"
@@ -40,6 +41,19 @@ func (s *Server) decideCert(_ context.Context, name string) error {
 	return nil
 }
 
+// listenPort is the port of a listen address, or 0.
+func listenPort(addr string) int {
+	_, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(p)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 // httpsURL rewrites an http:// URL to https:// without an explicit port 80.
 func httpsURL(raw string) string {
 	u, err := url.Parse(raw)
@@ -60,17 +74,23 @@ func (s *Server) ServeAutoTLS(ctx context.Context, o AutoTLS) error {
 	if o.CA == "" {
 		o.CA = certmagic.LetsEncryptProductionCA
 	}
+	zlog := zap.New(newSlogCore(s.log))
 	var cfg *certmagic.Config
 	cache := certmagic.NewCache(certmagic.CacheOptions{
 		GetConfigForCert: func(certmagic.Certificate) (*certmagic.Config, error) { return cfg, nil },
-		Logger:           zap.NewNop(),
+		Logger:           zlog,
 	})
 	cfg = certmagic.New(cache, certmagic.Config{
 		Storage:  &certmagic.FileStorage{Path: o.CertDir},
 		OnDemand: &certmagic.OnDemandConfig{DecisionFunc: s.decideCert},
-		Logger:   zap.NewNop(),
+		Logger:   zlog,
 	})
-	issuer := certmagic.NewACMEIssuer(cfg, certmagic.ACMEIssuer{CA: o.CA, Email: o.Email, Agreed: true, Logger: zap.NewNop()})
+	issuer := certmagic.NewACMEIssuer(cfg, certmagic.ACMEIssuer{
+		CA: o.CA, Email: o.Email, Agreed: true, Logger: zlog,
+		// certmagic checks these ports for a running challenge server (us)
+		// before trying to start its own; tell it where we really listen.
+		AltTLSALPNPort: listenPort(o.HTTPSAddr), AltHTTPPort: listenPort(o.HTTPAddr),
+	})
 	cfg.Issuers = []certmagic.Issuer{issuer}
 
 	tlsCfg := cfg.TLSConfig()
