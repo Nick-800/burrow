@@ -59,3 +59,15 @@ func TestCurlTruncatedBodyOmitted(t *testing.T) {
 		t.Fatalf("got\n%s", got)
 	}
 }
+
+// A visitor controls the method; it must never reach the shell unquoted.
+func TestCurlQuotesHostileMethod(t *testing.T) {
+	ex := Exchange{Method: "`touch$IFS$HOME.pwned`|true", URL: "/x", ReqHeader: http.Header{}}
+	got := Curl(ex, "https://a.example")
+	if !strings.Contains(got, "-X '`touch$IFS$HOME.pwned`|true' ") {
+		t.Fatalf("method not quoted:\n%s", got)
+	}
+	if got := Curl(Exchange{Method: "PATCH", URL: "/", ReqHeader: http.Header{}}, "https://a.example"); !strings.HasPrefix(got, "curl -X PATCH ") {
+		t.Fatalf("plain methods stay readable: %s", got)
+	}
+}

@@ -19,7 +19,7 @@ var curlSkip = map[string]bool{
 func Curl(ex Exchange, publicBase string) string {
 	parts := []string{"curl"}
 	if ex.Method != "GET" {
-		parts[0] += " -X " + ex.Method
+		parts[0] += " -X " + quoteMethod(ex.Method)
 	}
 	parts[0] += " " + shellQuote(strings.TrimSuffix(publicBase, "/")+ex.URL)
 
@@ -83,4 +83,15 @@ func ansiCQuote(b []byte) string {
 	}
 	sb.WriteString("'")
 	return sb.String()
+}
+
+// quoteMethod leaves ordinary methods (letters only) bare and shell-quotes
+// anything else: visitors choose the method, and HTTP allows ` $ | & in it.
+func quoteMethod(m string) string {
+	for _, r := range m {
+		if (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') {
+			return shellQuote(m)
+		}
+	}
+	return m
 }
