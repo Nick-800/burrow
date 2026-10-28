@@ -31,7 +31,7 @@ Add `AAAA` records too if the server has IPv6. Check them with
 # on the server
 sudo install -m 0755 burrow /usr/local/bin/burrow
 burrow token new                       # prints a token; keep it for step 5
-sudo install -D -m 0640 deploy/server.example.toml /etc/burrow/server.toml
+sudo install -D -m 0600 deploy/server.example.toml /etc/burrow/server.toml
 sudoedit /etc/burrow/server.toml       # domain, tokens, and the shape you chose
 ```
 
@@ -109,8 +109,9 @@ sudo systemctl enable --now burrow
 journalctl -u burrow -f
 ```
 
-The unit runs burrow as a throwaway user (`DynamicUser=yes`), keeps
-certificates in `/var/lib/burrow`, and grants only `CAP_NET_BIND_SERVICE` so
+The unit runs burrow as a throwaway user (`DynamicUser=yes`), passes it
+`/etc/burrow/server.toml` through `LoadCredential` (so the file can stay
+root-only), keeps certificates in `/var/lib/burrow`, and grants only `CAP_NET_BIND_SERVICE` so
 Shape A can bind 80 and 443 without root. On `systemctl stop`/`restart`,
 burrow finishes in-flight requests and tells clients to reconnect. They come
 back on their own, with the same URLs.
@@ -129,7 +130,7 @@ burrow http 3000
 
 - [ ] `dig +short burrow.example.com` and `dig +short test.burrow.example.com` both return the server's IP.
 - [ ] Ports 80 and 443 are open in the VPS provider's firewall *and* in `ufw`/`nftables`.
-- [ ] `/etc/burrow/server.toml` has the real domain and at least one token, and is mode 0640.
+- [ ] `/etc/burrow/server.toml` has the real domain and at least one token, and is mode 0600 (root only).
 - [ ] Shape A: tried with the staging CA first, then deleted `/var/lib/burrow/certs` and switched to production.
 - [ ] Shape B: `nginx -t` (or `caddy validate`) passes, the wildcard certificate covers `*.burrow.example.com`, and `trusted_proxies` matches the proxy's address.
 - [ ] `systemctl status burrow` is active and the journal shows `burrow server listening`.

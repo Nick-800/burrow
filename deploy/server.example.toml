@@ -1,6 +1,6 @@
 # burrow server config. Flags given on the command line win over this file.
-# Generate tokens with `burrow token new`; keep this file readable only by root
-# and the service (0640).
+# Generate tokens with `burrow token new`. Keep this file root-only (0600):
+# the systemd unit passes it to the service with LoadCredential.
 
 domain = "burrow.example.com"     # tunnels live at <name>.burrow.example.com
 tokens = [
