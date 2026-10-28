@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -42,13 +43,17 @@ func Capture(store *Store, bodyCap int) func(http.Handler) http.Handler {
 
 			store.Finish(id, func(ex *Exchange) {
 				ex.Duration = time.Since(start)
-				ex.ReqBody, ex.ReqBodySize, ex.ReqTruncated = reqTee.buf, reqTee.n, reqTee.n > int64(len(reqTee.buf))
+				// The transport may still be reading the upload if the app
+				// answered early; freeze takes what's here and stops recording.
+				reqBuf, reqN := reqTee.freeze()
+				ex.ReqBody, ex.ReqBodySize, ex.ReqTruncated = reqBuf, reqN, reqN > int64(len(reqBuf))
 				ex.Status = cw.statusCode()
 				ex.RespHeader = cw.header
 				if ex.RespHeader == nil {
 					ex.RespHeader = w.Header().Clone()
 				}
-				ex.RespBody, ex.RespBodySize, ex.RespTruncated = cw.body.buf, cw.body.n, cw.body.n > int64(len(cw.body.buf))
+				respBuf, respN := cw.body.freeze()
+				ex.RespBody, ex.RespBodySize, ex.RespTruncated = respBuf, respN, respN > int64(len(respBuf))
 				ex.Upgraded = cw.upgraded
 				ex.Err = w.Header().Get("X-Burrow-Error")
 				ex.Done = true
@@ -59,18 +64,36 @@ func Capture(store *Store, bodyCap int) func(http.Handler) http.Handler {
 
 // teeBody keeps the first cap bytes that pass through it and counts all of
 // them. It's used both as a request body wrapper and as a response sink.
+// After freeze it passes bytes through without recording them.
 type teeBody struct {
 	rc  io.ReadCloser
 	cap int
-	buf []byte
-	n   int64
+
+	mu     sync.Mutex
+	buf    []byte
+	n      int64
+	frozen bool
 }
 
 func (t *teeBody) record(p []byte) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.frozen {
+		return
+	}
 	t.n += int64(len(p))
 	if room := t.cap - len(t.buf); room > 0 {
 		t.buf = append(t.buf, p[:min(room, len(p))]...)
 	}
+}
+
+// freeze stops recording and returns what was kept and the total seen. The
+// returned slice is never appended to again.
+func (t *teeBody) freeze() ([]byte, int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.frozen = true
+	return t.buf, t.n
 }
 
 func (t *teeBody) Read(p []byte) (int, error) {

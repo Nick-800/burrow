@@ -178,3 +178,41 @@ func TestCaptureWebSocketUpgrade(t *testing.T) {
 		t.Fatalf("got upgraded=%v status=%d entries=%d", ex.Upgraded, ex.Status, len(s.List()))
 	}
 }
+
+// The app answers before reading the upload; the proxy's transport keeps
+// reading the body in another goroutine while Capture finishes. Run with -race.
+func TestCaptureEarlyResponseNoRace(t *testing.T) {
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer app.Close()
+	u, _ := url.Parse(app.URL)
+	store := NewStore(10)
+	front := httptest.NewServer(Capture(store, 1<<20)(httputil.NewSingleHostReverseProxy(u)))
+	defer front.Close()
+	for range 3 {
+		resp, err := http.Post(front.URL+"/upload", "application/octet-stream", bytes.NewReader(make([]byte, 8<<20)))
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+		}
+	}
+	for _, ex := range store.List() {
+		full, _ := store.Get(ex.ID)
+		_ = len(full.ReqBody)
+	}
+}
+
+func TestTeeFreezeStopsRecording(t *testing.T) {
+	tee := &teeBody{cap: 100, rc: io.NopCloser(strings.NewReader("abcdefgh"))}
+	buf := make([]byte, 4)
+	_, _ = tee.Read(buf)
+	got, n := tee.freeze()
+	_, _ = io.ReadAll(tee)
+	if string(got) != "abcd" || n != 4 {
+		t.Fatalf("frozen = %q/%d", got, n)
+	}
+	if again, n2 := tee.freeze(); string(again) != "abcd" || n2 != 4 {
+		t.Fatalf("reads after freeze were recorded: %q/%d", again, n2)
+	}
+}
