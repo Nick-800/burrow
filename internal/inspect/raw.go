@@ -46,16 +46,18 @@ func MarshalRaw(ex Exchange) []byte {
 	return b.Bytes()
 }
 
-// ParseRaw reads text written by MarshalRaw (and edited). Line endings may
-// be LF or CRLF. The single newline MarshalRaw adds after the body is
-// removed, and Content-Length is set from the actual body.
+// ParseRaw reads text written by MarshalRaw (and edited). Header lines may
+// end in LF or CRLF; the body is kept byte for byte (multipart and signed
+// bodies need their CRLFs). The single newline MarshalRaw adds after the
+// body is removed, and Content-Length is set from the actual body.
 func ParseRaw(raw []byte) (*http.Request, error) {
-	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	head, body, found := strings.Cut(text, "\n\n")
-	if !found {
-		head, body = strings.TrimSuffix(text, "\n"), ""
+	head, body, crlf := splitRaw(string(raw))
+	if strings.HasSuffix(body, "\n") {
+		body = strings.TrimSuffix(body, "\n")
+		if crlf {
+			body = strings.TrimSuffix(body, "\r")
+		}
 	}
-	body = strings.TrimSuffix(body, "\n")
 
 	lines := strings.Split(head, "\n")
 	if f := strings.Fields(lines[0]); len(f) != 3 || !strings.HasPrefix(f[2], "HTTP/") {
@@ -83,4 +85,28 @@ func ParseRaw(raw []byte) (*http.Request, error) {
 		req.Header.Set("Content-Length", strconv.Itoa(len(body)))
 	}
 	return req, nil
+}
+
+// splitRaw separates the header lines (normalised to LF, without the blank
+// line) from the untouched body. crlf reports whether the head used CRLF.
+func splitRaw(text string) (head, body string, crlf bool) {
+	var lines []string
+	rest := text
+	for rest != "" {
+		line, after, found := strings.Cut(rest, "\n")
+		if strings.HasSuffix(line, "\r") {
+			crlf = true
+			line = strings.TrimSuffix(line, "\r")
+		}
+		if !found {
+			lines = append(lines, line)
+			break
+		}
+		rest = after
+		if line == "" && len(lines) > 0 {
+			return strings.Join(lines, "\n"), rest, crlf
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n"), "", crlf
 }

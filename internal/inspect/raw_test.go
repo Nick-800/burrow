@@ -76,3 +76,27 @@ func TestParseRawError(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRawKeepsCRLFInBody(t *testing.T) {
+	body := "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--b--\r\n"
+	ex := Exchange{Method: "POST", URL: "/up", Host: "x", ReqHeader: http.Header{"Content-Type": {"multipart/form-data; boundary=b"}}, ReqBody: []byte(body)}
+	req, err := ParseRaw(MarshalRaw(ex))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(req.Body)
+	if string(got) != body || req.ContentLength != int64(len(body)) {
+		t.Fatalf("body changed: %q (len %d), want %q", got, req.ContentLength, body)
+	}
+}
+
+func TestParseRawCRLFFile(t *testing.T) {
+	req, err := ParseRaw([]byte("POST /x HTTP/1.1\r\nHost: h\r\nA: 1\r\n\r\nhello\r\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(req.Body)
+	if string(got) != "hello" || req.Header.Get("A") != "1" || req.Host != "h" {
+		t.Fatalf("got body %q header %q host %q", got, req.Header.Get("A"), req.Host)
+	}
+}
